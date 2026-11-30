@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanApiKey, cleanQuery, searchUSDA, testUsdaKey } from './foodApi';
+import { cleanApiKey, cleanQuery, fetchUsdaPortions, naturalServing, searchUSDA, testUsdaKey, usdaPortionsNeeded, usdaPortionToServing } from './foodApi';
 
 const KEY = 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1eF3hJ5kL7n'; // 40 chars, made up
 
@@ -81,6 +81,42 @@ describe('USDA search', () => {
   it('explains the hourly limit', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json(429, { error: { code: 'OVER_RATE_LIMIT', message: 'x' } })));
     await expect(searchUSDA('banana', '')).rejects.toThrow('hourly search limit');
+  });
+});
+
+describe('Household servings', () => {
+  // What USDA returns for food 748967, "Eggs, Grade A, Large, egg whole" (Foundation).
+  const eggPortions = [
+    { gramWeight: 50.3, amount: 1, modifier: 'whole without shell', measureUnit: { name: 'egg' } },
+    { gramWeight: 50, amount: 1, measureUnit: { name: 'RACC' } },
+  ];
+  const foundationEgg = { sourceKey: 'usda:748967', extraServings: [] };
+
+  it('fetches portions for Foundation and SR Legacy foods that have none yet', () => {
+    expect(usdaPortionsNeeded(foundationEgg)).toBe(748967);
+    // Saved before the fix, with only weights: still needs them.
+    expect(usdaPortionsNeeded({ ...foundationEgg, extraServings: [] })).toBe(748967);
+  });
+
+  it("doesn't fetch again once loaded, for foods with portions, or for other sources", () => {
+    expect(usdaPortionsNeeded({ ...foundationEgg, portionsLoaded: true })).toBe(0);
+    expect(usdaPortionsNeeded({ sourceKey: 'usda:2707152', extraServings: [{ label: 'egg (50 g)', mult: 0.5 }] })).toBe(0);
+    expect(usdaPortionsNeeded({ sourceKey: 'usda:1', extraServings: [{ label: 'serving (240 ml)', mult: 2.4 }] })).toBe(0);
+    expect(usdaPortionsNeeded({ sourceKey: 'off:123', extraServings: [] })).toBe(0);
+    expect(usdaPortionsNeeded({ extraServings: [] })).toBe(0);
+  });
+
+  it('turns USDA portions into an egg serving and a standard serving', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json(200, { foodPortions: eggPortions })));
+    const servings = await fetchUsdaPortions(748967, KEY);
+    expect(servings.map((s) => s.label)).toEqual(['egg, whole without shell (50 g)', 'serving (50 g)']);
+    expect(servings[0].mult).toBeCloseTo(0.503);
+  });
+
+  it('picks the unit named after the food as the default', () => {
+    const servings = eggPortions.map((p) => usdaPortionToServing(p)!);
+    expect(naturalServing('Eggs, Grade A, Large, egg whole', servings)).toBe('egg, whole without shell (50 g)');
+    expect(naturalServing('Oil, olive', servings)).toBeUndefined();
   });
 });
 

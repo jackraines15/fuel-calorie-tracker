@@ -21,6 +21,8 @@ export interface Food {
   nutrients: Nutrients;
   /** Other units, each a multiple of the base amount (e.g. "cup, chopped" = 1.48 × 100 g). */
   extraServings: Serving[];
+  /** USDA foods: household portions (1 egg, 1 cup…) were fetched, so don't ask again. */
+  portionsLoaded?: boolean;
   defaultServing?: string;
   lastServing?: string;
   lastQty?: number;

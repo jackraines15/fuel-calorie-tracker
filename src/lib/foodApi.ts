@@ -3,6 +3,7 @@
 //   Open Food Facts       – worldwide packaged foods, used for barcode lookups and brand search
 // Results are converted to the app's Food shape with nutrients per 100 g (or 100 ml).
 import type { NewFood } from '../data';
+import type { Food } from '../types';
 import { kcalFromMacros, round, type Nutrients, type Serving } from './nutrition';
 
 const USDA = 'https://api.nal.usda.gov/fdc/v1';
@@ -130,13 +131,34 @@ export function usdaPortionToServing(p: UsdaPortion): Serving | null {
   let core = '';
   if (p.disseminationText) core = stripOne(p.disseminationText);
   else {
-    const unit = p.measureUnit?.name && p.measureUnit.name !== 'undetermined' ? p.measureUnit.name : '';
+    const name = p.measureUnit?.name ?? '';
+    // RACC is the FDA's "reference amount customarily consumed", i.e. a standard serving.
+    const unit = name === 'RACC' ? 'serving' : name !== 'undetermined' ? name : '';
     const desc = p.portionDescription && !/not specified/i.test(p.portionDescription) ? stripOne(p.portionDescription) : '';
     core = [unit, p.modifier].filter(Boolean).join(', ') || desc;
     if (core && p.amount && p.amount !== 1 && !/^\d/.test(core)) core = `${p.amount} ${core}`;
   }
   if (!core || /not specified/i.test(core)) return null;
   return { label: `${core} (${round(g)} g)`, mult: g / 100 };
+}
+
+/** A unit named after the food, the most natural default: "egg (50 g)" for "Egg, whole, raw", "banana (126 g)" for "Banana, raw". */
+export function naturalServing(description: string, servings: Serving[]): string | undefined {
+  const desc = description.toLowerCase();
+  return servings.find((s) => {
+    const word = s.label.toLowerCase().split(/[\s,(]/)[0].replace(/e?s$/, '');
+    return word.length > 2 && desc.includes(word);
+  })?.label;
+}
+
+/**
+ * The FoodData Central id to fetch household portions for, or 0 if there's nothing to fetch.
+ * Foundation and SR Legacy search results come without portions like "1 egg" or "1 cup".
+ */
+export function usdaPortionsNeeded(f: Pick<Food, 'sourceKey' | 'extraServings' | 'portionsLoaded'>): number {
+  if (f.portionsLoaded || !f.sourceKey?.startsWith('usda:')) return 0;
+  if ((f.extraServings ?? []).some((s) => /\([\d.]+ (g|ml)\)$/.test(s.label))) return 0;
+  return Number(f.sourceKey.slice(5)) || 0;
 }
 
 interface UsdaFood {
@@ -169,15 +191,7 @@ export function usdaToFood(f: UsdaFood): NewFood {
     const s = usdaPortionToServing(p);
     if (s) extra.push(s);
   }
-  if (!defaultServing) {
-    // Prefer a natural unit named after the food: "banana (126 g)" for "Banana, raw".
-    const desc = f.description.toLowerCase();
-    const natural = extra.find((s) => {
-      const word = s.label.toLowerCase().split(/[\s,(]/)[0].replace(/e?s$/, '');
-      return word.length > 2 && desc.includes(word);
-    });
-    if (natural) defaultServing = natural.label;
-  }
+  defaultServing ??= naturalServing(f.description, extra);
   if (isMl) extra.push({ label: 'ml', mult: 0.01 }, { label: 'fl oz', mult: 0.295735 });
   return {
     name: tidyName(f.description),

@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { deleteEntries, logItem, saveFood, toggleFavoriteFood, updateEntry, type NewFood } from '../data';
 import { useEntries, useSettings, useTarget } from '../hooks';
 import { type Nav, useNav } from '../nav';
 import { foodServings, defaultPortion, mealPerServing } from '../lib/foods';
-import { fetchUsdaPortions } from '../lib/foodApi';
-import { add, fmtG, fmtKcal, fmtServing, itemTotal, scale, sumItems, NUTRIENT_META, type Item, type Nutrients } from '../lib/nutrition';
+import { fetchUsdaPortions, naturalServing, usdaPortionsNeeded } from '../lib/foodApi';
+import { add, fmtG, fmtKcal, fmtServing, itemTotal, scale, sumItems, NUTRIENT_META, type Item, type Nutrients, type Serving } from '../lib/nutrition';
 import { fmtDayLabel, todayStr } from '../lib/dates';
 import type { Food, LogEntry, Meal } from '../types';
 import { Icon, NumInput, Screen, Segmented, SelectField, SplitBar } from '../ui';
 import { FoodEditorScreen } from './FoodEditor';
 import { MealEditorScreen } from './MealEditor';
 import { QuickAddScreen } from './QuickAdd';
+import { SettingsScreen } from './Settings';
 
 export type Subject = { type: 'food'; food: NewFood | Food } | { type: 'meal'; meal: Meal };
 
@@ -81,47 +82,72 @@ export function FoodDetailScreen({ subject, target }: { subject: Subject; target
   const [label, setLabel] = useState(initialPortion.label);
   const [qty, setQty] = useState<number | null>(initialPortion.qty);
   const [busy, setBusy] = useState(false);
+  /** Set once you change the serving or amount, so late-arriving portions don't overwrite your choice. */
+  const touched = useRef(false);
+  const [portions, setPortions] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [portionsTry, setPortionsTry] = useState(0);
+  const [portionsError, setPortionsError] = useState('');
 
   const isEntry = target.kind === 'entry';
   const baseDate = target.kind === 'log' ? target.date : target.kind === 'entry' ? target.entry.date : todayStr();
   const [mealIdx, setMealIdx] = useState(target.kind === 'log' ? target.meal : target.kind === 'entry' ? target.entry.meal : 0);
   const [planned, setPlanned] = useState(target.kind === 'entry' ? !!target.entry.planned : baseDate > todayStr());
 
-  // Swap in a previously saved copy of a database food (keeps your last portion & favorites).
+  // null until settings load; '' when no key is saved.
+  const usdaKey = settings ? (settings.usdaKey ?? '') : null;
   useEffect(() => {
-    if (subject.type !== 'food') return;
-    const f = subject.food;
-    if (('id' in f && f.id) || !f.sourceKey) return;
+    if (subject.type !== 'food' || usdaKey == null) return;
     let cancelled = false;
     (async () => {
-      const saved = await db.foods.where('sourceKey').equals(f.sourceKey!).first();
-      if (cancelled) return;
-      if (saved) {
-        setFood(saved);
-        if (!initialItem) {
-          const p = defaultPortion(saved);
-          setLabel(p.label);
-          setQty(p.qty);
+      let cur: NewFood | Food = subject.food;
+      // Swap in a previously saved copy of a database food (keeps your last portion & favorites).
+      if (!('id' in cur && cur.id) && cur.sourceKey) {
+        const saved = await db.foods.where('sourceKey').equals(cur.sourceKey).first();
+        if (cancelled) return;
+        if (saved) {
+          cur = saved;
+          setFood(saved);
+          if (!initialItem && !touched.current) {
+            const p = defaultPortion(saved);
+            setLabel(p.label);
+            setQty(p.qty);
+          }
+        }
+      }
+      // USDA generic foods: household measures (1 egg, 1 cup…) need a second request.
+      // Saved foods are included, so a food first saved while this request failed still gets them.
+      const fdcId = usdaPortionsNeeded(cur);
+      if (!fdcId) return;
+      setPortions('loading');
+      let fetched: Serving[];
+      try {
+        fetched = await fetchUsdaPortions(fdcId, usdaKey);
+      } catch (e) {
+        if (!cancelled) {
+          setPortionsError((e as Error).message);
+          setPortions('error');
         }
         return;
       }
-      // USDA generic foods: household measures (cup, slice…) need a second request.
-      const fdc = f.sourceKey!.startsWith('usda:') ? Number(f.sourceKey!.slice(5)) : 0;
-      const hasPortions = f.extraServings.some((s) => / \(\d+ g\)$/.test(s.label));
-      if (fdc && !hasPortions && settings) {
-        try {
-          const portions = await fetchUsdaPortions(fdc, settings.usdaKey);
-          if (!cancelled && portions.length) setFood((cur) => (cur ? { ...cur, extraServings: [...cur.extraServings, ...portions] } : cur));
-        } catch {
-          /* portions are a nice-to-have */
-        }
+      if (cancelled) return;
+      setPortions('idle');
+      const have = cur.extraServings ?? [];
+      const extraServings = [...have, ...fetched.filter((p) => !have.some((s) => s.label === p.label))];
+      const defaultServing = cur.defaultServing ?? naturalServing(cur.name, extraServings);
+      const patch = { extraServings, defaultServing, portionsLoaded: true };
+      if ('id' in cur && cur.id) await db.foods.update(cur.id, patch);
+      setFood((x) => (x ? { ...x, ...patch } : x));
+      // Show "1 egg" rather than "100 g", unless you're editing an entry or already changed the portion.
+      if (defaultServing && !initialItem && !touched.current) {
+        setLabel(defaultServing);
+        setQty(1);
       }
     })();
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings?.usdaKey]);
+  }, [usdaKey, portionsTry]);
 
   const options: Option[] = useMemo(() => {
     let list: Option[];
@@ -256,7 +282,15 @@ export function FoodDetailScreen({ subject, target }: { subject: Subject; target
 
       <div className="list">
         {options.length > 1 ? (
-          <SelectField label="Serving" value={option?.label ?? ''} options={options.map((o) => ({ value: o.label, label: o.label }))} onChange={(v) => setLabel(v)} />
+          <SelectField
+            label="Serving"
+            value={option?.label ?? ''}
+            options={options.map((o) => ({ value: o.label, label: o.label }))}
+            onChange={(v) => {
+              touched.current = true;
+              setLabel(v);
+            }}
+          />
         ) : (
           <div className="field">
             <span className="label">Serving</span>
@@ -265,7 +299,14 @@ export function FoodDetailScreen({ subject, target }: { subject: Subject; target
         )}
         <label className="field">
           <span className="label">Amount</span>
-          <NumInput value={qty} onChange={setQty} ariaLabel="Amount" />
+          <NumInput
+            value={qty}
+            onChange={(v) => {
+              touched.current = true;
+              setQty(v);
+            }}
+            ariaLabel="Amount"
+          />
           <span className="unit" style={{ maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {option && option.label.length <= 6 && !/^\d/.test(option.label) ? option.label : '×'}
           </span>
@@ -274,6 +315,24 @@ export function FoodDetailScreen({ subject, target }: { subject: Subject; target
           <SelectField label="Meal" value={mealIdx} options={mealNames.map((m, i) => ({ value: i, label: m }))} onChange={setMealIdx} />
         )}
       </div>
+      {portions === 'loading' && <p className="hint">Loading servings like “1 cup” or “1 piece” from USDA…</p>}
+      {portions === 'error' && (
+        <div className="banner warn">
+          <div style={{ flex: 1 }}>
+            Only weights are shown: servings like “1 cup” or “1 piece” didn't load. {portionsError}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <button className="btn sm ghost" onClick={() => setPortionsTry((n) => n + 1)}>
+              Retry
+            </button>
+            {/Settings/.test(portionsError) && (
+              <button className="btn sm ghost" onClick={() => nav.push(<SettingsScreen />)}>
+                Settings
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {target.kind !== 'pick' && (
         <Segmented
           options={[
