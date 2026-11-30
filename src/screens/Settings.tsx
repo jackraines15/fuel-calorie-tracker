@@ -5,7 +5,7 @@ import { eraseAll, exportAll, importAll, removeMealSlot, updateSettings } from '
 import { useSettings } from '../hooks';
 import { useNav } from '../nav';
 import { todayStr } from '../lib/dates';
-import { USDA_SIGNUP_URL } from '../lib/foodApi';
+import { cleanApiKey, testUsdaKey, USDA_SIGNUP_URL, type FoodApiError } from '../lib/foodApi';
 import { Icon, Screen, Segmented } from '../ui';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -17,6 +17,7 @@ export function SettingsScreen() {
   const counts = useLiveQuery(async () => ({ entries: await db.entries.count(), foods: await db.foods.count(), meals: await db.meals.count() }), []);
   const [key, setKey] = useState<string | null>(null);
   const [names, setNames] = useState<string[] | null>(null);
+  const [test, setTest] = useState<{ state: 'idle' | 'testing' | 'ok' | 'err'; msg: string }>({ state: 'idle', msg: '' });
   const [persisted, setPersisted] = useState<boolean | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -26,6 +27,7 @@ export function SettingsScreen() {
 
   if (!settings) return <Screen back title="Settings">{null}</Screen>;
   const keyValue = key ?? settings.usdaKey;
+  const cleanKey = cleanApiKey(keyValue);
   const mealNames = names ?? settings.mealNames;
 
   async function backup() {
@@ -82,7 +84,12 @@ export function SettingsScreen() {
             <input
               className="wide"
               value={m}
-              onChange={(e) => setNames(mealNames.map((x, j) => (j === i ? e.target.value : x)))}
+              onChange={(e) => {
+                // Save as you type: on iPhone, tapping Back doesn't blur the field, so blur alone can lose edits.
+                const next = mealNames.map((x, j) => (j === i ? e.target.value : x));
+                setNames(next);
+                updateSettings({ mealNames: next });
+              }}
               onBlur={async () => {
                 await updateSettings({ mealNames: mealNames.map((x, j) => x.trim() || `Meal ${j + 1}`) });
                 setNames(null);
@@ -126,10 +133,45 @@ export function SettingsScreen() {
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
-            onChange={(e) => setKey(e.target.value)}
-            onBlur={() => updateSettings({ usdaKey: keyValue.trim() })}
+            onChange={(e) => {
+              // Saved on every change (cleaned of stray spaces and line breaks), not just on blur.
+              setKey(e.target.value);
+              setTest({ state: 'idle', msg: '' });
+              updateSettings({ usdaKey: cleanApiKey(e.target.value) });
+            }}
           />
         </label>
+        <div className="field">
+          <span className={`label small ${test.state === 'err' ? 'over' : test.state === 'ok' ? 'delta-good' : 'ink-2'}`} style={{ lineHeight: 1.35, padding: '6px 0' }}>
+            {test.state === 'testing'
+              ? 'Testing…'
+              : test.msg ||
+                (!cleanKey
+                  ? 'No key saved: using the shared demo key.'
+                  : cleanKey.length !== 40
+                    ? `Saved, but USDA keys are 40 characters and this is ${cleanKey.length}. Check it was pasted in full.`
+                    : 'Key saved.')}
+          </span>
+          <button
+            className="btn sm ghost"
+            disabled={!cleanKey || test.state === 'testing'}
+            onClick={async () => {
+              setTest({ state: 'testing', msg: '' });
+              try {
+                const r = await testUsdaKey(cleanKey);
+                setTest({ state: 'ok', msg: `✓ Key works${r.remaining != null ? ` (${r.remaining.toLocaleString()} searches left this hour)` : ''}.` });
+              } catch (e) {
+                const err = e as FoodApiError;
+                setTest({
+                  state: 'err',
+                  msg: err.status === 403 ? "USDA didn't accept this key. Make sure you copied the whole key from USDA's email." : err.message,
+                });
+              }
+            }}
+          >
+            Test key
+          </button>
+        </div>
       </div>
       <p className="hint">
         Without a key the app uses USDA's shared demo key, which only allows a few searches an hour. A personal key is free and allows 1,000 an hour.{' '}

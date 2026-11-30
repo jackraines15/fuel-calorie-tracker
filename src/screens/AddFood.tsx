@@ -6,7 +6,7 @@ import { logItem, recentItems, type NewFood } from '../data';
 import { useSettings } from '../hooks';
 import { useNav } from '../nav';
 import { defaultPortion, itemFromFood, itemFromMeal, matchesQuery, mealPerServing } from '../lib/foods';
-import { fetchOffProduct, searchOFF, searchUSDA, type SearchHit } from '../lib/foodApi';
+import { cleanApiKey, fetchOffProduct, searchOFF, searchUSDA, type SearchHit } from '../lib/foodApi';
 import { fmtKcal, fmtServing, itemTotal, type Item } from '../lib/nutrition';
 import { fmtDayLabel, todayStr } from '../lib/dates';
 import type { Food, LogEntry, Meal } from '../types';
@@ -188,7 +188,7 @@ export function AddFoodScreen({ date, meal, onPick, excludeMealId }: Props) {
     },
   ];
 
-  const usingDemoKey = !settings?.usdaKey;
+  const usingDemoKey = !cleanApiKey(settings?.usdaKey);
 
   return (
     <Screen back="Cancel" title={diary ? `${mealName}${day !== todayStr() ? ` · ${fmtDayLabel(day)}` : ''}` : 'Add ingredient'}>
@@ -281,7 +281,7 @@ export function AddFoodScreen({ date, meal, onPick, excludeMealId }: Props) {
           )}
           {searched && (
             <>
-              <SourceList title="USDA FoodData Central" state={usda} onOpen={openHit} opening={opening} />
+              <SourceList title="USDA FoodData Central" state={usda} onOpen={openHit} opening={opening} onFix={() => nav.push(<SettingsScreen />)} />
               <SourceList title="Open Food Facts" state={off} onOpen={openHit} opening={opening} />
             </>
           )}
@@ -300,7 +300,19 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function SourceList({ title, state, onOpen, opening }: { title: string; state: SourceState; onOpen: (h: SearchHit) => void; opening: string }) {
+function SourceList({
+  title,
+  state,
+  onOpen,
+  opening,
+  onFix,
+}: {
+  title: string;
+  state: SourceState;
+  onOpen: (h: SearchHit) => void;
+  opening: string;
+  onFix?: () => void;
+}) {
   return (
     <>
       <div className="section-label">
@@ -308,7 +320,14 @@ function SourceList({ title, state, onOpen, opening }: { title: string; state: S
         {state.loading && <Spinner />}
       </div>
       {state.error ? (
-        <div className="banner warn">{state.error}</div>
+        <div className="banner warn">
+          <div style={{ flex: 1 }}>{state.error}</div>
+          {onFix && /Settings/.test(state.error) && (
+            <button className="btn sm ghost" onClick={onFix}>
+              Settings
+            </button>
+          )}
+        </div>
       ) : !state.loading && state.hits.length === 0 ? (
         <div className="list">
           <div className="row muted">No results</div>

@@ -25,9 +25,32 @@ export interface SearchHit {
   usdaType?: string;
 }
 
-export class FoodApiError extends Error {}
+export class FoodApiError extends Error {
+  constructor(
+    message: string,
+    public status = 0,
+  ) {
+    super(message);
+  }
+}
 
 // ---------- helpers ----------
+
+/**
+ * api.data.gov keys are 40 letters and digits. Pasting from an email on a phone can drag in
+ * spaces, line breaks, quotes or invisible characters, so keep only letters and digits.
+ */
+export function cleanApiKey(key: string | undefined): string {
+  return (key ?? '').replace(/[^A-Za-z0-9]/g, '');
+}
+
+/** USDA search treats characters like " ( ) : / * as query syntax; a stray one can make the request fail. */
+export function cleanQuery(q: string): string {
+  return q
+    .replace(/["()[\]{}:\\/^~*?!+=<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 /** Query string with %20 for spaces: USDA rejects '+' (what URLSearchParams produces). */
 export function qs(params: Record<string, string>): string {
@@ -178,10 +201,29 @@ async function usdaFetch(url: string, signal?: AbortSignal): Promise<any> {
     if ((e as Error).name === 'AbortError') throw e;
     throw new FoodApiError("Couldn't reach the USDA database. Check your connection.");
   }
-  if (res.status === 429) throw new FoodApiError('USDA hourly search limit reached. Add your own free API key in Settings → Food database.');
-  if (res.status === 403) throw new FoodApiError('The USDA API key was rejected. Check it in Settings → Food database.');
-  if (!res.ok) throw new FoodApiError(`USDA search failed (${res.status}).`);
-  return res.json();
+  if (res.ok) return res.json();
+  throw await usdaError(res);
+}
+
+/** Turn a failed USDA response into a message a person can act on. */
+async function usdaError(res: Response): Promise<FoodApiError> {
+  // api.data.gov explains itself in the body: {"error":{"code":"API_KEY_INVALID","message":"..."}}
+  let code = '';
+  let detail = '';
+  try {
+    const body = await res.json();
+    code = body?.error?.code ?? '';
+    detail = body?.error?.message ?? body?.message ?? '';
+  } catch {
+    /* not JSON */
+  }
+  if (res.status === 429 || code === 'OVER_RATE_LIMIT')
+    return new FoodApiError('USDA hourly search limit reached. Add your own free API key in Settings → Food database.', 429);
+  if (code === 'API_KEY_DISABLED' || code === 'API_KEY_UNAUTHORIZED')
+    return new FoodApiError('That USDA API key is disabled or not authorized. Request a new one in Settings → Food database.', 403);
+  if (code === 'API_KEY_INVALID' || code === 'API_KEY_MISSING' || res.status === 403)
+    return new FoodApiError("USDA didn't accept the API key. Check it in Settings → Food database (use Test key).", 403);
+  return new FoodApiError(`USDA search failed (${res.status}${detail ? `: ${detail.slice(0, 120)}` : ''}). Try again in a moment.`, res.status);
 }
 
 const TYPE_LABEL: Record<string, string> = {
@@ -191,14 +233,27 @@ const TYPE_LABEL: Record<string, string> = {
   Branded: 'Branded',
 };
 
+const keyOrDemo = (k: string | undefined) => cleanApiKey(k) || 'DEMO_KEY';
+
 export async function searchUSDA(query: string, apiKey: string, signal?: AbortSignal): Promise<SearchHit[]> {
-  const params = qs({
-    api_key: apiKey || 'DEMO_KEY',
-    query,
-    pageSize: '40',
-    dataType: 'Foundation,SR Legacy,Survey (FNDDS),Branded',
-  });
-  const data = await usdaFetch(`${USDA}/foods/search?${params}`, signal);
+  const q = cleanQuery(query) || query.trim();
+  const url = (withTypes: boolean) =>
+    `${USDA}/foods/search?${qs({
+      api_key: keyOrDemo(apiKey),
+      query: q,
+      pageSize: withTypes ? '40' : '25',
+      ...(withTypes ? { dataType: 'Foundation,SR Legacy,Survey (FNDDS),Branded' } : {}),
+    })}`;
+  let data: any;
+  try {
+    data = await usdaFetch(url(true), signal);
+  } catch (e) {
+    // USDA's search occasionally rejects or errors on a request that works seconds later.
+    // Retry once with the simplest possible request before giving up.
+    const status = (e as FoodApiError).status ?? 0;
+    if (!(e instanceof FoodApiError) || !(status === 400 || status >= 500)) throw e;
+    data = await usdaFetch(url(false), signal);
+  }
   const foods: UsdaFood[] = data.foods ?? [];
   const hits = foods.map((f): SearchHit => {
     const food = usdaToFood(f);
@@ -220,8 +275,23 @@ export async function searchUSDA(query: string, apiKey: string, signal?: AbortSi
 
 /** SR Legacy / Foundation search results lack household portions; fetch them on demand. */
 export async function fetchUsdaPortions(fdcId: number, apiKey: string): Promise<Serving[]> {
-  const data = await usdaFetch(`${USDA}/food/${fdcId}?api_key=${encodeURIComponent(apiKey || 'DEMO_KEY')}`);
+  const data = await usdaFetch(`${USDA}/food/${fdcId}?${qs({ api_key: keyOrDemo(apiKey) })}`);
   return ((data.foodPortions ?? []) as UsdaPortion[]).map(usdaPortionToServing).filter((s): s is Serving => !!s);
+}
+
+/** One tiny request to confirm a key works. Resolves with how many requests are left this hour, if USDA says. */
+export async function testUsdaKey(apiKey: string): Promise<{ remaining: number | null }> {
+  const key = cleanApiKey(apiKey);
+  if (!key) throw new FoodApiError('Paste your key first.');
+  let res: Response;
+  try {
+    res = await fetch(`${USDA}/foods/search?${qs({ api_key: key, query: 'apple', pageSize: '1' })}`);
+  } catch {
+    throw new FoodApiError("Couldn't reach USDA. Check your connection.");
+  }
+  if (!res.ok) throw await usdaError(res);
+  const left = res.headers.get('X-RateLimit-Remaining');
+  return { remaining: left != null && left !== '' ? Number(left) : null };
 }
 
 // ---------- Open Food Facts ----------
@@ -376,7 +446,7 @@ export async function lookupBarcode(code: string, usdaKey: string): Promise<NewF
     offError = e;
   }
   try {
-    const params = qs({ api_key: usdaKey || 'DEMO_KEY', query: clean, dataType: 'Branded', pageSize: '5' });
+    const params = qs({ api_key: keyOrDemo(usdaKey), query: clean, dataType: 'Branded', pageSize: '5' });
     const data = await usdaFetch(`${USDA}/foods/search?${params}`);
     const match = ((data.foods ?? []) as UsdaFood[]).find((f) => f.gtinUpc && stripZeros(f.gtinUpc) === stripZeros(clean));
     if (match) return { ...usdaToFood(match), barcode: clean };

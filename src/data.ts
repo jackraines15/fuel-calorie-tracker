@@ -13,8 +13,11 @@ export async function getSettings(): Promise<Settings> {
 }
 
 export async function updateSettings(patch: Partial<Settings>): Promise<void> {
-  const cur = await getSettings();
-  await db.kv.put({ key: 'settings', value: { ...cur, ...patch } });
+  // One read-write transaction per update, so saves made on every keystroke land in order.
+  await db.transaction('rw', db.kv, async () => {
+    const v = (await db.kv.get('settings'))?.value as Partial<Settings> | undefined;
+    await db.kv.put({ key: 'settings', value: { ...DEFAULT_SETTINGS, ...v, ...patch } });
+  });
 }
 
 /** Remove a meal slot. Its entries move to the slot before it so nothing is lost. */
