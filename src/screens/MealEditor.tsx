@@ -5,7 +5,8 @@ import { useNav } from '../nav';
 import { fmtG, fmtKcal, fmtServing, itemTotal, scale, sumItems, type Item } from '../lib/nutrition';
 import { mealIndexForNow, todayStr } from '../lib/dates';
 import type { Meal } from '../types';
-import { Empty, Icon, NumField, Row, Screen, SplitBar, TextField } from '../ui';
+import { Empty, Icon, NumField, Row, Screen, SelectField, SplitBar, TextField } from '../ui';
+import { MEAL_TAGS } from '../lib/starter';
 import { AddFoodScreen } from './AddFood';
 import { FoodDetailScreen, subjectForItem } from './FoodDetail';
 
@@ -17,6 +18,7 @@ export function MealEditorScreen({ meal, initialItems, initialName }: { meal?: M
   const [servings, setServings] = useState<number | null>(meal?.servings ?? 1);
   const [items, setItems] = useState<Item[]>(meal?.items ?? initialItems ?? []);
   const [notes, setNotes] = useState(meal?.notes ?? '');
+  const [tag, setTag] = useState(meal?.tag ?? '');
 
   const total = sumItems(items);
   const n = servings && servings > 0 ? servings : 1;
@@ -46,7 +48,7 @@ export function MealEditorScreen({ meal, initialItems, initialName }: { meal?: M
 
   async function save(): Promise<number | undefined> {
     if (!valid) return;
-    const id = await saveMeal({ ...(meal ?? {}), id: meal?.id, name: name.trim(), servings: servings!, items, notes: notes.trim() || undefined });
+    const id = await saveMeal({ ...(meal ?? {}), id: meal?.id, name: name.trim(), servings: servings!, items, notes: notes.trim() || undefined, tag: tag || undefined });
     nav.toast(meal ? 'Meal updated' : 'Meal saved');
     return id;
   }
@@ -85,6 +87,12 @@ export function MealEditorScreen({ meal, initialItems, initialName }: { meal?: M
       <div className="list">
         <TextField label="Name" value={name} onChange={setName} placeholder="e.g. Chicken burrito bowl" autoFocus={!meal && !initialName} />
         <NumField label="Makes" value={servings} onChange={setServings} unit={servings === 1 ? 'serving' : 'servings'} decimals={2} />
+        <SelectField
+          label="Meal type"
+          value={tag}
+          options={[{ value: '', label: 'Any' }, ...MEAL_TAGS.map((t) => ({ value: t, label: t }))]}
+          onChange={setTag}
+        />
       </div>
       <p className="hint">For a batch recipe, enter how many portions it makes. Each time you log it you pick how many portions you ate.</p>
 

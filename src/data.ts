@@ -3,6 +3,8 @@ import { db, DEFAULT_SETTINGS } from './db';
 import { foodServings } from './lib/foods';
 import { scale, type Item } from './lib/nutrition';
 import { todayStr } from './lib/dates';
+import { starterFood, starterMealItems } from './lib/starter';
+import { STARTER_FOODS, STARTER_MEALS } from './starterMeals';
 import type { DayType, Food, LogEntry, Meal, Settings } from './types';
 
 // ---------- settings ----------
@@ -165,6 +167,52 @@ export async function saveMeal(meal: NewMeal): Promise<number> {
     return meal.id;
   }
   return db.meals.add({ useCount: 0, lastUsed: 0, ...meal, createdAt: now, updatedAt: now } as Meal);
+}
+
+/**
+ * Add the built-in starter meals, and their ingredients as foods. Foods you already saved from USDA
+ * are reused, and meals whose name you already have are skipped, so running it twice adds nothing.
+ */
+export async function addStarterMeals(): Promise<{ meals: number; foods: number }> {
+  const now = Date.now();
+  return db.transaction('rw', db.foods, db.meals, db.kv, async () => {
+    const saved = new Map<string, Food>();
+    let foods = 0;
+    for (const sf of STARTER_FOODS) {
+      const nf = starterFood(sf);
+      let f = await db.foods.where('sourceKey').equals(nf.sourceKey!).first();
+      if (!f) {
+        const row = { useCount: 0, lastUsed: 0, ...nf, createdAt: now, updatedAt: now } as Food;
+        f = { ...row, id: await db.foods.add(row) };
+        foods++;
+      }
+      saved.set(sf.key, f);
+    }
+    const have = new Set((await db.meals.toArray()).map((m) => m.name.trim().toLowerCase()));
+    let meals = 0;
+    for (const [i, m] of STARTER_MEALS.entries()) {
+      if (have.has(m.name.toLowerCase())) continue;
+      await db.meals.add({
+        name: m.name,
+        tag: m.slot,
+        servings: 1,
+        items: starterMealItems(m, saved),
+        notes: m.notes,
+        useCount: 0,
+        lastUsed: 0,
+        // Newest first in "Recent", so count down to list breakfasts first.
+        createdAt: now - i,
+        updatedAt: now - i,
+      });
+      meals++;
+    }
+    await db.kv.put({ key: 'starterMeals', value: 'added' });
+    return { meals, foods };
+  });
+}
+
+export async function dismissStarterMeals(): Promise<void> {
+  await db.kv.put({ key: 'starterMeals', value: 'dismissed' });
 }
 
 export async function deleteMeal(id: number): Promise<void> {

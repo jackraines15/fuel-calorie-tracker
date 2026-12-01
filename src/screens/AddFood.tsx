@@ -7,6 +7,7 @@ import { useSettings } from '../hooks';
 import { useNav } from '../nav';
 import { defaultPortion, itemFromFood, itemFromMeal, matchesQuery, mealPerServing } from '../lib/foods';
 import { cleanApiKey, fetchOffProduct, searchOFF, searchUSDA, type SearchHit } from '../lib/foodApi';
+import { sameTag } from '../lib/starter';
 import { fmtKcal, fmtServing, itemTotal, type Item } from '../lib/nutrition';
 import { fmtDayLabel, todayStr } from '../lib/dates';
 import type { Food, LogEntry, Meal } from '../types';
@@ -57,16 +58,24 @@ export function AddFoodScreen({ date, meal, onPick, excludeMealId }: Props) {
     if (!foods || !meals) return null;
     const ms = meals.filter((m) => m.id !== excludeMealId);
     if (!q) {
+      // Logging to Breakfast? Meals tagged Breakfast come first.
+      const forSlot = diary ? ms.filter((m) => sameTag(m.tag, mealName)) : [];
+      const recentFirst = (a: Meal, b: Meal) => Number(!!b.favorite) - Number(!!a.favorite) || b.lastUsed - a.lastUsed || b.updatedAt - a.updatedAt;
       return {
         foods: foods.filter((f) => f.favorite).sort((a, b) => a.name.localeCompare(b.name)),
-        meals: [...ms].sort((a, b) => b.lastUsed - a.lastUsed || b.updatedAt - a.updatedAt).slice(0, 6),
+        slotMeals: forSlot.sort(recentFirst),
+        meals: ms
+          .filter((m) => !forSlot.includes(m))
+          .sort((a, b) => b.lastUsed - a.lastUsed || b.updatedAt - a.updatedAt)
+          .slice(0, 6),
       };
     }
     return {
       foods: foods.filter((f) => matchesQuery(`${f.name} ${f.brand ?? ''}`, q)).sort((a, b) => b.useCount - a.useCount || a.name.localeCompare(b.name)),
-      meals: ms.filter((m) => matchesQuery(m.name, q)).sort((a, b) => b.useCount - a.useCount),
+      slotMeals: [],
+      meals: ms.filter((m) => matchesQuery(`${m.name} ${m.tag ?? ''}`, q)).sort((a, b) => b.useCount - a.useCount),
     };
-  }, [foods, meals, q, excludeMealId]);
+  }, [foods, meals, q, excludeMealId, diary, mealName]);
 
   async function runSearch(text = q) {
     if (!text) return;
@@ -237,6 +246,7 @@ export function AddFoodScreen({ date, meal, onPick, excludeMealId }: Props) {
 
       {tab === 'mine' && local && (
         <>
+          {!q && local.slotMeals.length > 0 && <Group title={`${mealName} meals`}>{local.slotMeals.map(mealRow)}</Group>}
           {!q && recent && recent.length > 0 && (
             <Group title="Recent">
               {recent.map((e) => (
@@ -250,10 +260,10 @@ export function AddFoodScreen({ date, meal, onPick, excludeMealId }: Props) {
               ))}
             </Group>
           )}
-          {local.meals.length > 0 && <Group title={q ? 'Meals' : 'Saved meals'}>{local.meals.map(mealRow)}</Group>}
+          {local.meals.length > 0 && <Group title={q ? 'Meals' : local.slotMeals.length ? 'Other saved meals' : 'Saved meals'}>{local.meals.map(mealRow)}</Group>}
           {local.foods.length > 0 && <Group title={q ? 'Foods' : 'Favorites'}>{local.foods.map(foodRow)}</Group>}
           {q && !local.foods.length && !local.meals.length && <Empty>Nothing saved matches “{q}”.</Empty>}
-          {!q && !recent?.length && !local.meals.length && !local.foods.length && (
+          {!q && !recent?.length && !local.slotMeals.length && !local.meals.length && !local.foods.length && (
             <Empty>
               Search above to find foods in the USDA and Open Food Facts databases, scan a barcode, or create your own food.
             </Empty>

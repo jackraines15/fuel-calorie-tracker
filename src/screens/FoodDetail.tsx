@@ -392,6 +392,14 @@ export function FoodDetailScreen({ subject, target }: { subject: Subject; target
               </div>
             ))}
           </div>
+          {meal.notes && (
+            <>
+              <div className="section-label">Notes</div>
+              <div className="card small ink-2" style={{ lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+                {meal.notes}
+              </div>
+            </>
+          )}
         </>
       )}
 

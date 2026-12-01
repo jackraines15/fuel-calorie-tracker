@@ -40,6 +40,8 @@ export interface Meal {
   servings: number;
   items: Item[];
   notes?: string;
+  /** Breakfast, Lunch, Dinner or Snack: groups meals and suggests them for the matching diary meal. */
+  tag?: string;
   favorite?: boolean;
   useCount: number;
   lastUsed: number;
