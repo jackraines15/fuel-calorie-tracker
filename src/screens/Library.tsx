@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { addStarterMeals, dismissStarterMeals, toggleFavoriteFood, toggleFavoriteMeal } from '../data';
-import { MEAL_TAGS, sameTag } from '../lib/starter';
+import { isOldStarterMeal, MEAL_TAGS, sameTag, STARTER_SET } from '../lib/starter';
 import { useNav } from '../nav';
 import { defaultPortion, matchesQuery, mealPerServing } from '../lib/foods';
 import { fmtKcal, fmtServing, scale } from '../lib/nutrition';
@@ -23,7 +23,7 @@ export function LibraryScreen() {
   const meals = useLiveQuery(() => db.meals.toArray(), []);
   const [tagFilter, setTagFilter] = useState('');
   // undefined while loading, null when the starter meals were never added or dismissed.
-  const starterState = useLiveQuery(async () => ((await db.kv.get('starterMeals'))?.value as string | undefined) ?? null, []);
+  const starterState = useLiveQuery(async () => (await db.kv.get('starterMeals'))?.value ?? null, []);
 
   const foodList = useMemo(() => {
     if (!foods) return [];
@@ -61,12 +61,14 @@ export function LibraryScreen() {
   }, [meals, query, sort, tagFilter]);
 
   const hasTags = !!meals?.some((m) => m.tag);
-  const showStarter = starterState === null && meals != null;
+  const showStarter = starterState !== undefined && starterState !== STARTER_SET && meals != null;
+  const oldStarters = meals?.filter(isOldStarterMeal).length ?? 0;
 
   async function addStarter() {
     const r = await addStarterMeals();
     setTagFilter('');
-    nav.toast(r.meals ? `Added ${r.meals} meals${r.foods ? ` and ${r.foods} foods` : ''}` : 'You already have these meals');
+    if (r.removed) nav.toast(`Swapped ${r.removed} old meals for ${r.meals} new ones`);
+    else nav.toast(r.meals ? `Added ${r.meals} meals${r.foods ? ` and ${r.foods} foods` : ''}` : 'You already have these meals');
   }
 
   const star = (on: boolean | undefined, onClick: () => void) => (
@@ -136,18 +138,21 @@ export function LibraryScreen() {
           {showStarter && (
             <div className="card">
               <div className="card-title" style={{ marginBottom: 6 }}>
-                20 starter meals
+                {oldStarters ? 'New starter meals are ready' : '20 starter meals'}
               </div>
               <div className="small ink-2" style={{ lineHeight: 1.45 }}>
-                5 each of breakfast, lunch, dinner and snacks, from whole foods. Pick any one of each for a day under 2,100 calories with at least 170 g protein and
-                38 g fiber, and one scoop of protein powder (in the snack). Ingredients are added to your foods too.
+                5 each of breakfast, lunch, dinner and snacks, built around Greek yogurt, berries, chicken thighs, steak, ground beef, potatoes and jasmine rice. Pick any
+                one of each for a day under 2,100 calories with at least 170 g protein and 38 g fiber, and one scoop of protein powder (in the snack).{' '}
+                {oldStarters
+                  ? `They replace the ${oldStarters} earlier starter meals. Meals you edited or starred stay, and your diary doesn't change.`
+                  : 'Ingredients are added to your foods too.'}
               </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                 <button className="btn sm" onClick={addStarter}>
-                  Add starter meals
+                  {oldStarters ? 'Swap in new meals' : 'Add starter meals'}
                 </button>
                 <button className="btn sm ghost" onClick={() => dismissStarterMeals()}>
-                  No thanks
+                  {oldStarters ? 'Keep the old ones' : 'No thanks'}
                 </button>
               </div>
             </div>

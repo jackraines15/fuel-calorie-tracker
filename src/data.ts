@@ -3,7 +3,7 @@ import { db, DEFAULT_SETTINGS } from './db';
 import { foodServings } from './lib/foods';
 import { scale, type Item } from './lib/nutrition';
 import { todayStr } from './lib/dates';
-import { starterFood, starterMealItems } from './lib/starter';
+import { isOldStarterMeal, SET_1_FOODS, STARTER_SET, starterFood, starterMealItems } from './lib/starter';
 import { STARTER_FOODS, STARTER_MEALS } from './starterMeals';
 import type { DayType, Food, LogEntry, Meal, Settings } from './types';
 
@@ -170,12 +170,17 @@ export async function saveMeal(meal: NewMeal): Promise<number> {
 }
 
 /**
- * Add the built-in starter meals, and their ingredients as foods. Foods you already saved from USDA
- * are reused, and meals whose name you already have are skipped, so running it twice adds nothing.
+ * Add the built-in starter meals, and their ingredients as foods. The earlier starter meals are removed unless
+ * you edited or starred them, along with ingredients nothing else uses; diary entries keep their own copy of the
+ * nutrition. Foods you already saved from USDA are reused, and meals whose name you already have are skipped,
+ * so running it twice adds nothing.
  */
-export async function addStarterMeals(): Promise<{ meals: number; foods: number }> {
+export async function addStarterMeals(): Promise<{ meals: number; foods: number; removed: number }> {
   const now = Date.now();
   return db.transaction('rw', db.foods, db.meals, db.kv, async () => {
+    const old = (await db.meals.toArray()).filter(isOldStarterMeal);
+    await db.meals.bulkDelete(old.map((m) => m.id!));
+
     const saved = new Map<string, Food>();
     let foods = 0;
     for (const sf of STARTER_FOODS) {
@@ -185,17 +190,24 @@ export async function addStarterMeals(): Promise<{ meals: number; foods: number 
         const row = { useCount: 0, lastUsed: 0, ...nf, createdAt: now, updatedAt: now } as Food;
         f = { ...row, id: await db.foods.add(row) };
         foods++;
+      } else {
+        // Make sure the servings the meals use can be picked on the food you already have.
+        const have = new Set(foodServings(f).map((s) => s.label));
+        const missing = f.baseGrams === nf.baseGrams ? nf.extraServings.filter((s) => !have.has(s.label)) : [];
+        if (missing.length) await db.foods.update(f.id!, { extraServings: [...f.extraServings, ...missing] });
       }
       saved.set(sf.key, f);
     }
-    const have = new Set((await db.meals.toArray()).map((m) => m.name.trim().toLowerCase()));
+
+    const kept = await db.meals.toArray();
+    const have = new Set(kept.map((m) => m.name.trim().toLowerCase()));
     let meals = 0;
     for (const [i, m] of STARTER_MEALS.entries()) {
       if (have.has(m.name.toLowerCase())) continue;
       await db.meals.add({
         name: m.name,
         tag: m.slot,
-        servings: 1,
+        servings: m.serves,
         items: starterMealItems(m, saved),
         notes: m.notes,
         useCount: 0,
@@ -206,13 +218,24 @@ export async function addStarterMeals(): Promise<{ meals: number; foods: number 
       });
       meals++;
     }
-    await db.kv.put({ key: 'starterMeals', value: 'added' });
-    return { meals, foods };
+
+    if (old.length) {
+      const inUse = new Set(kept.flatMap((m) => m.items.map((it) => (it.kind === 'food' ? it.refId : undefined))));
+      const leftover = await db.foods
+        .where('sourceKey')
+        .anyOf([...SET_1_FOODS.keys()])
+        .filter((f) => f.name === SET_1_FOODS.get(f.sourceKey!) && !f.favorite && !f.useCount && !inUse.has(f.id))
+        .primaryKeys();
+      await db.foods.bulkDelete(leftover);
+    }
+    await db.kv.put({ key: 'starterMeals', value: STARTER_SET });
+    return { meals, foods, removed: old.length };
   });
 }
 
+/** Don't offer this set of starter meals again. */
 export async function dismissStarterMeals(): Promise<void> {
-  await db.kv.put({ key: 'starterMeals', value: 'dismissed' });
+  await db.kv.put({ key: 'starterMeals', value: STARTER_SET });
 }
 
 export async function deleteMeal(id: number): Promise<void> {
